@@ -112,23 +112,105 @@ python app/scalability_test.py replication-data/agriculture/baseline.json \
 
 Each repetition creates a fresh Neo4j database, so the connection needs multi-database support and database creation privileges. `--delete-db` drops each run's database after its result is written and requires drop privileges. Omit it to keep the run databases. Use `--uri` and `--user` (or `NEO4J_URI` and `NEO4J_USER`) to override the local connection defaults. Neo4j must be able to read the configured CSV files through its existing `LOAD CSV` setup.
 
-The main output (`scalability.jsonl` in the example) contains EKG counts, loading time, and query timings, with one record per repetition. Revealing and diagnosis totals sum the respective query times. Overall is their sum. Query timings include result consumption and normalization. Loading timing covers construction queries after database creation.
-
-Add `--include-performance-context` to compute the duration and activity-transition tables after the timed analysis and write them to `scalability.performance-context.jsonl`. Both files share the run identifiers. By default the runner skips these extra queries and writes only the main file.
+The JSON Lines output has one record per repetition and log. It includes the
+configuration path, log name and path, repetition number, database name, EKG
+counts, loading time, and query timings. Revealing and diagnosis totals sum
+the respective query times. Overall is their sum. Query timings include result
+consumption and normalization. Loading timing covers construction queries
+after database creation.
 
 For a batch of logs that share the same schema, place the event CSVs in
 `replication-data/scalability_analysis/event_data/` and run:
 
 ```bash
-python app/scalability_test.py --event-dir --repetitions 3 \
-  --output scalability-batch.jsonl --delete-db
+python app/scalability_test.py --event-dir --repetitions 3 --delete-db
 ```
+
+By default, the script writes `scalability-batch.jsonl` to
+`replication-data/scalability_analysis/results/`. Pass `--output`
+to choose a different filename or directory.
 
 Batch mode uses the directory's `config.json`, resolves shared table paths
 relative to that config, and skips those tables when scanning for event CSVs.
+The scalability config expects event filenames of the form
+`<scenario>_rX_mY_sizeZ.csv` and uses `robot_table_X.csv` next to `config.json`
+for the robot attributes. Numbered robot tables are excluded from the event scan.
 It processes the event files by increasing byte size, uses each filename stem
-as `log_name`, and records the actual CSV path as `event_path` in both exports.
+as `log_name`, and records the actual CSV path as `event_path`. For filenames
+that follow this pattern, each record includes `scenario` (the scenario
+prefix), `robot_count` (X), `mission_count` (Y), and `mission_size` (Z). For other
+filenames, `scenario` comes from the JSON config filename.
 Pass a path to `--event-dir` to scan a different directory.
+
+## Run with Docker Compose
+
+Start Docker and run the commands below from the repository root. The examples
+use [`.env.test`](.env.test), which contains a shared password for local testing
+and sets Neo4j Enterprise to evaluation mode. Use it if you accept the Neo4j
+Enterprise evaluation terms.
+
+The startup commands below include `--build`, which builds the Python image
+before starting the selected services. To build the shared image separately
+without starting any containers, run:
+
+```bash
+docker compose --env-file .env.test build app
+```
+
+The web application and scalability benchmark use this image. Compose pulls
+the Neo4j image when needed.
+
+### Start the web application
+
+```bash
+docker compose --env-file .env.test up --build -d
+```
+
+This starts Streamlit and Neo4j. Open [http://localhost:8501](http://localhost:8501)
+and leave the upload directory at its default so Neo4j can read uploaded files.
+To check startup, run `docker compose --env-file .env.test logs -f app neo4j`.
+
+### Run only the scalability batch
+
+Put the event logs and numbered robot tables in
+[`replication-data/scalability_analysis/event_data/`](replication-data/scalability_analysis/event_data/).
+If Streamlit is already running and you want to stop it, run
+`docker compose --env-file .env.test stop app`.
+
+```bash
+docker compose --env-file .env.test run --build --rm scalability
+```
+
+This starts Neo4j if needed and runs three repetitions per event log. It saves
+`scalability-batch.jsonl`
+in `replication-data/scalability_analysis/results/` on the host,
+mounted as `/results` in the container. The benchmark requires fresh output
+filenames. To run it again and keep the first results, specify a new name:
+
+```bash
+docker compose --env-file .env.test run --rm scalability \
+  --event-dir --repetitions 3 --output /results/scalability-next.jsonl --delete-db
+```
+
+### Stop the stack
+
+```bash
+docker compose --env-file .env.test down
+```
+
+This keeps the Neo4j data and uploaded CSVs in named volumes and leaves the
+benchmark results in `replication-data/scalability_analysis/results/`.
+After the benchmark exits, Neo4j
+stays running until you stop the stack.
+
+### Use your own password and license settings
+
+For a personal configuration, copy `.env.example` to `.env` and fill in
+`NEO4J_PASSWORD` and `NEO4J_ACCEPT_LICENSE_AGREEMENT`. Set the agreement to
+`eval` if you accept the evaluation terms or `yes` if you accept the applicable
+Enterprise license. Compose reads `.env` automatically, so omit
+`--env-file .env.test` from the commands above. Git ignores `.env`. If you
+reuse an existing Neo4j volume, use the password set when it was initialized.
 
 ## Use the replication data
 

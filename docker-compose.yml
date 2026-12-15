@@ -1,0 +1,50 @@
+x-python-service: &python-service
+  image: oc-m3-python
+  build: .
+  environment:
+    NEO4J_URI: bolt://neo4j:7687
+    NEO4J_USER: neo4j
+    NEO4J_PASSWORD: "${NEO4J_PASSWORD:?Set NEO4J_PASSWORD}"
+    OC_M3_CSV_ROOT: /workspace
+  depends_on:
+    neo4j:
+      condition: service_healthy
+
+services:
+  neo4j:
+    image: neo4j:5.26-enterprise
+    environment:
+      NEO4J_AUTH: "neo4j/${NEO4J_PASSWORD:?Set NEO4J_PASSWORD}"
+      NEO4J_ACCEPT_LICENSE_AGREEMENT: "${NEO4J_ACCEPT_LICENSE_AGREEMENT:?Set NEO4J_ACCEPT_LICENSE_AGREEMENT}"
+      NEO4J_server_directories_import: /workspace
+    volumes:
+      - neo4j-data:/data
+      - ./replication-data:/workspace/replication-data:ro
+      - uploaded-inputs:/workspace/app/ekg_uploaded_inputs:ro
+    healthcheck:
+      test: ["CMD-SHELL", "cypher-shell -a bolt://localhost:7687 -u neo4j -p \"$${NEO4J_AUTH#*/}\" 'RETURN 1'"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  app:
+    <<: *python-service
+    command: ["streamlit", "run", "app/main.py", "--server.address=0.0.0.0"]
+    ports:
+      - "127.0.0.1:8501:8501"
+    volumes:
+      - ./replication-data:/workspace/replication-data:ro
+      - uploaded-inputs:/workspace/app/ekg_uploaded_inputs
+
+  scalability:
+    <<: *python-service
+    profiles: ["scalability"]
+    entrypoint: ["python", "app/scalability_test.py"]
+    command: ["--event-dir", "--repetitions", "3", "--output", "/results/scalability-batch.jsonl", "--delete-db"]
+    volumes:
+      - ./replication-data:/workspace/replication-data:ro
+      - ./replication-data/scalability_analysis/results:/results
+
+volumes:
+  neo4j-data:
+  uploaded-inputs:

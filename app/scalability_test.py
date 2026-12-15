@@ -1,10 +1,11 @@
-"""Export independent EKG measurements and performance context to separate JSONL files."""
+"""Export EKG characteristics and query execution times to a JSONL file."""
 
 from __future__ import annotations
 
 import argparse
 import json
 import os
+import re
 from collections.abc import Iterator
 from contextlib import nullcontext
 from copy import deepcopy
@@ -25,6 +26,12 @@ from log_import import APP_DIR, build_ekg_steps, execute_ekg_load_plan
 
 
 DEFAULT_EVENT_DIR = APP_DIR.parent / "replication-data" / "scalability_analysis" / "event_data"
+DEFAULT_OUTPUT = DEFAULT_EVENT_DIR.parent / "results" / "scalability-batch.jsonl"
+ROBOT_TABLE_TEMPLATE = "robot_table_{robot_count}.csv"
+EVENT_NAME_PATTERN = re.compile(
+    r"(?P<scenario>.+)_r(?P<robot_count>[0-9]+)"
+    r"_m(?P<mission_count>[0-9]+)_size(?P<mission_size>[0-9]+)"
+)
 
 
 @measure_execution_time
@@ -54,6 +61,8 @@ def load_config(path: Path, *, batch: bool = False) -> dict:
     if not batch:
         inputs.append(config["events"])
     for table in inputs:
+        if batch and table.get("path") == ROBOT_TABLE_TEMPLATE:
+            continue
         if not table.get("path"):
             continue
         configured = Path(table["path"]).expanduser()
@@ -69,10 +78,13 @@ def load_config(path: Path, *, batch: bool = False) -> dict:
 
 def batch_configs(path: Path, event_dir: Path) -> Iterator[dict]:
     template = load_config(path, batch=True)
+    robot_table = template.get("entities", {}).get("robot_id", {})
+    use_numbered_tables = robot_table.get("path") == ROBOT_TABLE_TEMPLATE
     excluded = {Path(table["path"]) for table in shared_tables(template) if table.get("path")}
     events = [
         file for file in event_dir.iterdir()
         if file.is_file() and file.suffix.lower() == ".csv" and file.resolve() not in excluded
+        and not (use_numbered_tables and re.fullmatch(r"robot_table_[0-9]+\.csv", file.name, re.IGNORECASE))
     ]
     if not events:
         raise ValueError(f"No event CSV files found in {event_dir}")
@@ -80,6 +92,14 @@ def batch_configs(path: Path, event_dir: Path) -> Iterator[dict]:
         config = deepcopy(template)
         config["log_name"] = event.stem
         config["events"]["path"] = str(event.resolve())
+        if use_numbered_tables:
+            match = EVENT_NAME_PATTERN.fullmatch(event.stem)
+            if match is None:
+                raise ValueError(f"{event.name}: expected <scenario>_rX_mY_sizeZ.csv")
+            table_path = path.parent / ROBOT_TABLE_TEMPLATE.format(robot_count=match["robot_count"])
+            if not table_path.is_file():
+                raise FileNotFoundError(f"{event.name}: cannot find robot table {table_path}")
+            config["entities"]["robot_id"]["path"] = str(table_path.resolve())
         for table in config.get("entities", {}).values():
             if table.get("from_event_table"):
                 table["path"] = config["events"]["path"]
@@ -92,7 +112,8 @@ def main() -> None:
     parser.add_argument("--event-dir", type=Path, nargs="?", const=DEFAULT_EVENT_DIR,
                         help="Batch event CSVs using one config (defaults to config.json in this directory)")
     parser.add_argument("--repetitions", type=int, default=1)
-    parser.add_argument("--output", type=Path, required=True, help="New JSON Lines file")
+    parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT,
+                        help="New JSON Lines file (defaults to scalability_analysis/results/scalability-batch.jsonl)")
     parser.add_argument("--indexes", action="store_true", help="Create EKG lookup indexes before import")
     parser.add_argument("--include-performance-context", action="store_true",
                         help="Compute duration and transition tables and export them separately")
@@ -129,6 +150,10 @@ def main() -> None:
     for path in output_paths:
         if path.exists():
             parser.error(f"Output already exists: {path}")
+    try:
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as error:
+        parser.error(str(error))
 
     with GraphDatabase.driver(args.uri, auth=(args.user, password)) as driver:
         driver.verify_connectivity()
@@ -138,6 +163,15 @@ def main() -> None:
              if args.include_performance_context else nullcontext()) as context_output,
         ):
             for path, log_name, event_path, steps in plans:
+                match = EVENT_NAME_PATTERN.fullmatch(Path(event_path).stem)
+                parameters = {"scenario": path.stem}
+                if match is not None:
+                    parameters = {
+                        "scenario": match["scenario"],
+                        "robot_count": int(match["robot_count"]),
+                        "mission_count": int(match["mission_count"]),
+                        "mission_size": int(match["mission_size"]),
+                    }
                 for repetition in range(1, args.repetitions + 1):
                     database = f"ekg-scale-{uuid4().hex}"
                     print(f"{log_name} · run {repetition} · {database}", flush=True)
@@ -158,15 +192,19 @@ def main() -> None:
                         "log_name": log_name,
                         "repetition": repetition,
                         "database": database,
-                        "indexes_enabled": args.indexes,
+                        **parameters,
                     }
-                    output.write(json.dumps({
+                    if args.indexes:
+                        run_info["indexes_enabled"] = True
+                    measurements = {
                         **run_info,
-                        "index_setup_seconds": index_setup_seconds,
                         "ekg_loading_seconds": load_times[0],
                         "ekg_summary": summary,
                         "query_execution_time": query_times,
-                    }, allow_nan=False) + "\n")
+                    }
+                    if args.indexes:
+                        measurements["index_setup_seconds"] = index_setup_seconds
+                    output.write(json.dumps(measurements, allow_nan=False) + "\n")
                     output.flush()
                     if context_output is not None:
                         context = fetch_execution_performance_context(driver, database, [log_name])
