@@ -20,11 +20,24 @@ from collaboration.collaboration_data import (
     measure_collaboration_queries,
 )
 from collaboration.evaluation_views import fetch_execution_performance_context
-from execution_timing import collect_execution_times
+from execution_timing import collect_execution_times, measure_execution_time
 from log_import import APP_DIR, build_ekg_steps, execute_ekg_load_plan
 
 
 DEFAULT_EVENT_DIR = APP_DIR.parent / "replication-data" / "scalability_analysis" / "event_data"
+
+
+@measure_execution_time
+def create_benchmark_indexes(driver, database: str) -> None:
+    with driver.session(database=database) as session:
+        session.run(
+            "CREATE RANGE INDEX ekg_event_id IF NOT EXISTS FOR (e:Event) ON (e.event_id)"
+        ).consume()
+        session.run(
+            "CREATE RANGE INDEX ekg_entity_type_id IF NOT EXISTS FOR (o:Entity) ON (o.type, o.id)"
+        ).consume()
+        for name in ("ekg_event_id", "ekg_entity_type_id"):
+            session.run("CALL db.awaitIndex($name, 60)", name=name).consume()
 
 
 def shared_tables(config: dict) -> list[dict]:
@@ -80,6 +93,7 @@ def main() -> None:
                         help="Batch event CSVs using one config (defaults to config.json in this directory)")
     parser.add_argument("--repetitions", type=int, default=1)
     parser.add_argument("--output", type=Path, required=True, help="New JSON Lines file")
+    parser.add_argument("--indexes", action="store_true", help="Create EKG lookup indexes before import")
     parser.add_argument("--include-performance-context", action="store_true",
                         help="Compute duration and transition tables and export them separately")
     parser.add_argument("--delete-db", action="store_true", help="Drop each run database after export")
@@ -129,6 +143,11 @@ def main() -> None:
                     print(f"{log_name} · run {repetition} · {database}", flush=True)
                     with driver.session(database="system") as session:
                         session.run(f"CREATE DATABASE `{database}` WAIT 30 SECONDS").consume()
+                    index_setup_seconds = None
+                    if args.indexes:
+                        with collect_execution_times() as index_times:
+                            create_benchmark_indexes(driver, database)
+                        index_setup_seconds = index_times[0]
                     with collect_execution_times() as load_times:
                         execute_ekg_load_plan(driver, database, steps)
                     summary = neo4j_shared.fetch_ekg_summary(driver, database)
@@ -139,9 +158,11 @@ def main() -> None:
                         "log_name": log_name,
                         "repetition": repetition,
                         "database": database,
+                        "indexes_enabled": args.indexes,
                     }
                     output.write(json.dumps({
                         **run_info,
+                        "index_setup_seconds": index_setup_seconds,
                         "ekg_loading_seconds": load_times[0],
                         "ekg_summary": summary,
                         "query_execution_time": query_times,
