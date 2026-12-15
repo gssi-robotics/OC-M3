@@ -112,7 +112,9 @@ python app/scalability_test.py replication-data/agriculture/baseline.json \
 
 Each repetition creates a fresh Neo4j database, so the connection needs multi-database support and database creation privileges. `--delete-db` drops each run's database after its result is written and requires drop privileges. Omit it to keep the run databases. Use `--uri` and `--user` (or `NEO4J_URI` and `NEO4J_USER`) to override the local connection defaults. Neo4j must be able to read the configured CSV files through its existing `LOAD CSV` setup.
 
-Both JSON Lines files have one record per repetition and share the run identifiers `config`, `log_name`, `repetition`, and `database`. The main output (`scalability.jsonl` in the example) contains EKG counts, loading time, and query timings. Its companion (`scalability.performance-context.jsonl`) contains the execution performance context tables. Revealing and diagnosis totals sum the respective query times. Overall is their sum. Query timings include result consumption and normalization. Loading timing covers construction queries after database creation.
+The main output (`scalability.jsonl` in the example) contains EKG counts, loading time, and query timings, with one record per repetition. Revealing and diagnosis totals sum the respective query times. Overall is their sum. Query timings include result consumption and normalization. Loading timing covers construction queries after database creation.
+
+Add `--include-performance-context` to compute the duration and activity-transition tables after the timed analysis and write them to `scalability.performance-context.jsonl`. Both files share the run identifiers. By default the runner skips these extra queries and writes only the main file.
 
 For a batch of logs that share the same schema, place the event CSVs in
 `replication-data/scalability_analysis/event_data/` and run:

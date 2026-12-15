@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 from collections.abc import Iterator
+from contextlib import nullcontext
 from copy import deepcopy
 from pathlib import Path
 from uuid import uuid4
@@ -79,6 +80,8 @@ def main() -> None:
                         help="Batch event CSVs using one config (defaults to config.json in this directory)")
     parser.add_argument("--repetitions", type=int, default=1)
     parser.add_argument("--output", type=Path, required=True, help="New JSON Lines file")
+    parser.add_argument("--include-performance-context", action="store_true",
+                        help="Compute duration and transition tables and export them separately")
     parser.add_argument("--delete-db", action="store_true", help="Drop each run database after export")
     parser.add_argument("--uri", default=os.environ.get("NEO4J_URI", neo4j_shared.DEFAULT_URI))
     parser.add_argument("--user", default=os.environ.get("NEO4J_USER", neo4j_shared.DEFAULT_USER))
@@ -108,7 +111,8 @@ def main() -> None:
     factory = load_collaboration_patterns_module().CollaborationPatternCypher()
     catalog = build_pattern_catalog(factory)
     context_path = args.output.with_name(f"{args.output.stem}.performance-context.jsonl")
-    for path in (args.output, context_path):
+    output_paths = [args.output, context_path] if args.include_performance_context else [args.output]
+    for path in output_paths:
         if path.exists():
             parser.error(f"Output already exists: {path}")
 
@@ -116,7 +120,8 @@ def main() -> None:
         driver.verify_connectivity()
         with (
             args.output.open("x", encoding="utf-8") as output,
-            context_path.open("x", encoding="utf-8") as context_output,
+            (context_path.open("x", encoding="utf-8")
+             if args.include_performance_context else nullcontext()) as context_output,
         ):
             for path, log_name, event_path, steps in plans:
                 for repetition in range(1, args.repetitions + 1):
@@ -127,7 +132,6 @@ def main() -> None:
                     with collect_execution_times() as load_times:
                         execute_ekg_load_plan(driver, database, steps)
                     summary = neo4j_shared.fetch_ekg_summary(driver, database)
-                    context = fetch_execution_performance_context(driver, database, [log_name])
                     query_times = measure_collaboration_queries(driver, database, catalog)
                     run_info = {
                         "config": str(path),
@@ -136,18 +140,20 @@ def main() -> None:
                         "repetition": repetition,
                         "database": database,
                     }
-                    context_output.write(json.dumps({
-                        **run_info,
-                        "execution_performance_context": context,
-                    }, allow_nan=False) + "\n")
                     output.write(json.dumps({
                         **run_info,
                         "ekg_loading_seconds": load_times[0],
                         "ekg_summary": summary,
                         "query_execution_time": query_times,
                     }, allow_nan=False) + "\n")
-                    context_output.flush()
                     output.flush()
+                    if context_output is not None:
+                        context = fetch_execution_performance_context(driver, database, [log_name])
+                        context_output.write(json.dumps({
+                            **run_info,
+                            "execution_performance_context": context,
+                        }, allow_nan=False) + "\n")
+                        context_output.flush()
                     if args.delete_db:
                         with driver.session(database="system") as session:
                             session.run(f"DROP DATABASE `{database}` WAIT 30 SECONDS").consume()
