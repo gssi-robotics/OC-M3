@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 import neo4j_shared
+from execution_timing import collect_execution_times, measure_execution_time
 
 from .collaboration_utils import (
     filter_rows_by_log,
@@ -114,6 +115,7 @@ def run_query(driver: Any, database: Optional[str], query: str, parameters: Opti
         return [normalize_value(record.data()) for record in result]
 
 
+@measure_execution_time
 def run_pattern_query(
     driver: Any,
     database: Optional[str],
@@ -130,6 +132,28 @@ def run_pattern_query(
 
 def occurrence_count_from_rows(driver: Any, database: Optional[str], query: str, log_name: Optional[str]) -> int:
     return len(run_pattern_query(driver, database, query, log_name))
+
+
+def measure_collaboration_queries(
+    driver: Any, database: Optional[str], catalog: Dict[str, Dict[str, str]]
+) -> Dict[str, Any]:
+    """Run each catalog query once and report client-side execution times."""
+    queries = []
+    totals = {"revealing": 0.0, "diagnosis": 0.0}
+    for group, phase in (("Occurrences", "revealing"), ("Diagnostics", "diagnosis")):
+        for name, query in catalog[group].items():
+            with collect_execution_times() as timings:
+                row_count = len(run_pattern_query(driver, database, query, log_name=None))
+            seconds = timings[0]
+            totals[phase] += seconds
+            queries.append({
+                "query": name,
+                "phase": phase,
+                "seconds": seconds,
+                "row_count": row_count,
+            })
+    totals["overall"] = totals["revealing"] + totals["diagnosis"]
+    return {"queries": queries, "totals_seconds": totals}
 
 
 def load_collaboration_patterns_module() -> Any:

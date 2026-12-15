@@ -100,6 +100,34 @@ The interface contains three modules:
 
 Enter the Neo4j connection settings once in the shared sidebar. Use **Refresh EKG databases** to discover loader-created databases and select the active one. The selected database is passed to aggregation and collaboration-analysis sessions, and changing it invalidates results cached from the previous graph.
 
+## Run scalability experiments
+
+With the project's virtual environment active and `NEO4J_PASSWORD` set in your environment, run from the repository root:
+
+```bash
+python app/scalability_test.py replication-data/agriculture/baseline.json \
+  replication-data/cleaning/baseline.json --repetitions 3 \
+  --output scalability.jsonl --delete-db
+```
+
+Each repetition creates a fresh Neo4j database, so the connection needs multi-database support and database creation privileges. `--delete-db` drops each run's database after its result is written and requires drop privileges. Omit it to keep the run databases. Use `--uri` and `--user` (or `NEO4J_URI` and `NEO4J_USER`) to override the local connection defaults. Neo4j must be able to read the configured CSV files through its existing `LOAD CSV` setup.
+
+Both JSON Lines files have one record per repetition and share the run identifiers `config`, `log_name`, `repetition`, and `database`. The main output (`scalability.jsonl` in the example) contains EKG counts, loading time, and query timings. Its companion (`scalability.performance-context.jsonl`) contains the execution performance context tables. Revealing and diagnosis totals sum the respective query times. Overall is their sum. Query timings include result consumption and normalization. Loading timing covers construction queries after database creation.
+
+For a batch of logs that share the same schema, place the event CSVs in
+`replication-data/scalability_analysis/event_data/` and run:
+
+```bash
+python app/scalability_test.py --event-dir --repetitions 3 \
+  --output scalability-batch.jsonl --delete-db
+```
+
+Batch mode uses the directory's `config.json`, resolves shared table paths
+relative to that config, and skips those tables when scanning for event CSVs.
+It processes the event files by increasing byte size, uses each filename stem
+as `log_name`, and records the actual CSV path as `event_path` in both exports.
+Pass a path to `--event-dir` to scan a different directory.
+
 ## Use the replication data
 
 [`replication-data`](replication-data) contains the fixed EKG inputs used to reproduce the paper analyses. It covers three scenarios and three task-allocation strategies, for a total of nine execution logs:

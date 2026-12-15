@@ -380,6 +380,18 @@ def _activity_transition_records(
     return run_query(driver, database, query, {"strategies": strategies})
 
 
+def fetch_execution_performance_context(
+    driver: Any,
+    database: Optional[str],
+    strategies: List[str],
+) -> Dict[str, List[Dict[str, Any]]]:
+    return {
+        "entity_durations": _entity_duration_records(driver, database, strategies),
+        "activity_durations": _activity_duration_records(driver, database, strategies),
+        "activity_transitions": _activity_transition_records(driver, database, strategies),
+    }
+
+
 def build_evaluation_dataset(
     driver: Any,
     database: Optional[str],
@@ -419,9 +431,7 @@ def build_evaluation_dataset(
             )
 
     payload = {"counts": counts, "occurrences": occurrences, "indicators": indicators}
-    payload["entity_durations"] = _entity_duration_records(driver, database, strategies)
-    payload["activity_durations"] = _activity_duration_records(driver, database, strategies)
-    payload["activity_transitions"] = _activity_transition_records(driver, database, strategies)
+    payload.update(fetch_execution_performance_context(driver, database, strategies))
     payload["robot_network"] = _robot_network_records(occurrences)
     payload["collaboration_variants"] = _collaboration_variant_records(payload)
     payload["summary"] = _strategy_summary(payload)

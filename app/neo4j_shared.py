@@ -84,8 +84,15 @@ def fetch_ekg_summary(driver: Any, database: Optional[str]) -> Dict[str, int]:
       MATCH (capability:Capability)
       RETURN count(DISTINCT capability) AS capabilities
     }
+    CALL () {
+      MATCH ()-[relationship]->()
+      WITH type(relationship) AS relationship_type, count(*) AS frequency
+      ORDER BY relationship_type
+      RETURN collect([relationship_type, frequency]) AS relationship_counts,
+             sum(frequency) AS relationships
+    }
     RETURN events, task_events, control_events, objects, activities,
-           object_types, capabilities
+           object_types, capabilities, relationships, relationship_counts
     """
     with driver.session(**session_kwargs(database)) as session:
         record = session.run(query).single()
@@ -98,6 +105,7 @@ def fetch_ekg_summary(driver: Any, database: Optional[str]) -> Dict[str, int]:
             "#Activities": 0,
             "#ObjectTypes": 0,
             "#Capabilities": 0,
+            "#Relationships": 0,
         }
     return {
         "#Events": int(record["events"] or 0),
@@ -107,6 +115,8 @@ def fetch_ekg_summary(driver: Any, database: Optional[str]) -> Dict[str, int]:
         "#Activities": int(record["activities"] or 0),
         "#ObjectTypes": int(record["object_types"] or 0),
         "#Capabilities": int(record["capabilities"] or 0),
+        "#Relationships": int(record["relationships"] or 0),
+        **{f"#Relationships:{kind}": count for kind, count in record["relationship_counts"]},
     }
 
 

@@ -13,6 +13,7 @@ import pandas as pd
 import streamlit as st
 
 import neo4j_shared
+from execution_timing import collect_execution_times, measure_execution_time
 
 SUPPORTED_EXTENSIONS = {"csv", "xls", "xlsx"}
 NONE_OPTION = "-- none --"
@@ -616,6 +617,14 @@ def build_ekg_steps(config: Dict[str, Any], include_cleanup: bool) -> List[Dict[
     return builder.build_load_plan(config, include_cleanup=include_cleanup)
 
 
+@measure_execution_time
+def execute_ekg_load_plan(driver: Any, database: str, steps: List[Dict[str, str]]) -> None:
+    """Execute construction steps and consume each result before continuing."""
+    with driver.session(**neo4j_shared.session_kwargs(database)) as session:
+        for step in steps:
+            session.run(step["query"]).consume()
+
+
 def run_ekg_creation(
     steps: List[Dict[str, str]],
     uri: str,
@@ -630,15 +639,20 @@ def run_ekg_creation(
 
     try:
         neo4j_shared.ensure_database_available(driver, database)
-        with driver.session(**neo4j_shared.session_kwargs(database)) as session:
-            for step in steps:
-                session.run(step["query"]).consume()
+        load_steps = steps
+        if steps and steps[0]["name"] == "cleanup_existing_log":
+            with driver.session(**neo4j_shared.session_kwargs(database)) as session:
+                session.run(steps[0]["query"]).consume()
+            load_steps = steps[1:]
+        with collect_execution_times() as timings:
+            execute_ekg_load_plan(driver, database, load_steps)
         known_databases = set(st.session_state.get("shared_ekg_databases", []))
         known_databases.add(database)
         st.session_state["shared_ekg_databases"] = sorted(known_databases)
         st.success(
             f"EKG created in Neo4j database `{database}` with {len(steps)} query steps."
         )
+        st.caption(f"EKG loading time (seconds) · {timings[0]:.3f}")
         st.caption(
             "Select the new database from `Discovered EKG databases` in the sidebar to analyze it."
         )
