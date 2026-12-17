@@ -334,26 +334,65 @@ def load_relationship_queries(config: Dict[str, Any]) -> List[Dict[str, str]]:
 # -----------------------------------------------------------------------------
 
 
-def derive_df_query(config: Dict[str, Any], entity_type: str) -> str:
-    """Create interval-based directly-follows edges between Task events."""
-    normalized_type = normalize_entity_type(entity_type)
-
+def _start_boundary(events: str, timestamp: str, comparison: str) -> str:
+    """Find the first start >= timestamp for '<', or > timestamp for '<='."""
     return f"""
-MATCH (t:Entity {{type: {json.dumps(normalized_type)}}})<-[:CORR]-(e1:Event {{Type: "Task"}})
-MATCH (t)<-[:CORR]-(e2:Event {{Type: "Task"}})
-WHERE e1.event_id <> e2.event_id
-  AND e1.end <= e2.start
-  AND NOT EXISTS {{
-    MATCH (t)<-[:CORR]-(e3:Event {{Type: "Task"}})
-    WHERE e3.event_id <> e1.event_id
-      AND e3.event_id <> e2.event_id
-      AND e1.end <= e3.start
-      AND e3.end <= e2.start
-  }}
-MERGE (e1)-[df:DF {{perspective_id: t.id, type: t.type}}]->(e2)
+    reduce(bounds = [0, size({events})],
+           step IN range(1, toInteger(ceil(log(size({events}) + 1) / log(2)))) |
+      CASE WHEN bounds[0] = bounds[1] THEN bounds
+           WHEN {events}[toInteger((bounds[0] + bounds[1]) / 2)].start {comparison} {timestamp}
+           THEN [toInteger((bounds[0] + bounds[1]) / 2) + 1, bounds[1]]
+           ELSE [bounds[0], toInteger((bounds[0] + bounds[1]) / 2)] END)[0]
+    """.strip()
+
+
+def _derive_interval_df(entity_type: str, event_label: str, relationship: str) -> str:
+    return f"""
+MATCH (t:Entity {{type: {json.dumps(entity_type)}}})
+CALL (t) {{
+  MATCH (t)<-[:CORR]-(event:{event_label})
+  WHERE event.start IS NOT NULL AND event.event_id IS NOT NULL
+  WITH DISTINCT event ORDER BY event.start
+  RETURN collect({{node: event, id: event.event_id, start: event.start, end: event.end}}) AS events,
+         count(CASE WHEN event.end < event.start THEN 1 END) = 0 AS validIntervals,
+         count(event) = count(DISTINCT event.event_id) AS uniqueIds
+}}
+CALL (t) {{
+  MATCH (t)<-[:CORR]-(e1:{event_label})
+  WHERE e1.end IS NOT NULL AND e1.event_id IS NOT NULL
+  RETURN DISTINCT e1
+}}
+WITH t, e1, events, validIntervals, uniqueIds
+WHERE size(events) > 0
+WITH t, e1, events, validIntervals, uniqueIds,
+     {_start_boundary('events', 'e1.end', '<')} AS first
+WHERE first < size(events)
+// Any target starting at or after the witness end is blocked unless it shares the witness ID.
+WITH t, e1, events, validIntervals, uniqueIds, first, events[first] AS witness
+WITH t, e1, events, validIntervals, first, witness,
+     CASE WHEN validIntervals AND uniqueIds AND witness.id <> e1.event_id AND witness.end IS NOT NULL
+          THEN {_start_boundary('events', 'witness.end', '<=')}
+          ELSE size(events) END AS lastCandidate
+UNWIND events[first..lastCandidate] AS target
+WITH t, e1, events, validIntervals, first, target
+WHERE target.id <> e1.event_id
+WITH t, e1, target,
+     CASE WHEN validIntervals THEN {_start_boundary('events', 'target.start', '<=')}
+          ELSE size(events) END AS lastBlocker, events, first
+WHERE none(blocker IN events[first..lastBlocker]
+           WHERE blocker.id <> e1.event_id AND blocker.id <> target.id
+             AND blocker.end IS NOT NULL
+             AND blocker.end <= target.start)
+WITH t, e1, target.node AS e2
+MERGE (e1)-[df:{relationship} {{perspective_id: t.id, type: t.type}}]->(e2)
 SET df.transitionTimeSeconds = duration.inSeconds(e1.end, e2.start).seconds
 SET df.transitionTime = duration.between(e1.end, e2.start)
 """.strip()
+
+
+def derive_df_query(config: Dict[str, Any], entity_type: str) -> str:
+    """Create interval-based directly-follows edges between Task events."""
+    return _derive_interval_df(normalize_entity_type(entity_type), 'Event {Type: "Task"}', "DF")
 
 
 def derive_df_control_query(config: Dict[str, Any]) -> Optional[str]:
@@ -361,22 +400,7 @@ def derive_df_control_query(config: Dict[str, Any]) -> Optional[str]:
     if "Robot" not in config["events"].get("entity_columns", {}):
         return None
 
-    return """
-MATCH (robot:Entity {type: "Robot"})<-[:CORR]-(e1:Event)
-MATCH (robot)<-[:CORR]-(e2:Event)
-WHERE e1.event_id <> e2.event_id
-  AND e1.end <= e2.start
-  AND NOT EXISTS {
-    MATCH (robot)<-[:CORR]-(e3:Event)
-    WHERE e3.event_id <> e1.event_id
-      AND e3.event_id <> e2.event_id
-      AND e1.end <= e3.start
-      AND e3.end <= e2.start
-  }
-MERGE (e1)-[df:DF_Control {perspective_id: robot.id, type: robot.type}]->(e2)
-SET df.transitionTimeSeconds = duration.inSeconds(e1.end, e2.start).seconds
-SET df.transitionTime = duration.between(e1.end, e2.start)
-""".strip()
+    return _derive_interval_df("Robot", "Event", "DF_Control")
 
 
 def derive_all_df_queries(config: Dict[str, Any]) -> List[Dict[str, str]]:

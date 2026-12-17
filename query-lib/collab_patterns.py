@@ -80,16 +80,19 @@ class Schema:
 
     def pre_task_control_expr(self, robot_var: str, task_var: str) -> str:
         """Control events after the robot's previous Task and before task_var."""
-        return f"""[({robot_var})<-[:{self.corr_rel}]-(ce:{self.event_label})
+        return f"""COLLECT {{
+          OPTIONAL MATCH ({robot_var})<-[:{self.corr_rel}]-(priorTask:{self.event_label})
+          WHERE priorTask.{self.event_type_prop} = 'Task'
+            AND priorTask.{self.event_end_prop} <= {task_var}.{self.event_start_prop}
+          WITH priorTask.{self.event_end_prop} AS previousEnd
+          ORDER BY previousEnd DESC LIMIT 1
+          MATCH ({robot_var})<-[:{self.corr_rel}]-(ce:{self.event_label})
           WHERE ce.{self.event_type_prop} = 'Control'
             AND ce.{self.event_start_prop} IS NOT NULL AND ce.{self.event_end_prop} IS NOT NULL
             AND ce.{self.event_end_prop} <= {task_var}.{self.event_start_prop}
-            AND NOT EXISTS {{
-              MATCH ({robot_var})<-[:{self.corr_rel}]-(priorTask:{self.event_label})
-              WHERE priorTask.{self.event_type_prop} = 'Task'
-                AND priorTask.{self.event_end_prop} > ce.{self.event_end_prop}
-                AND priorTask.{self.event_end_prop} <= {task_var}.{self.event_start_prop}
-            }} | ce]"""
+            AND (previousEnd IS NULL OR ce.{self.event_end_prop} >= previousEnd)
+          RETURN ce
+        }}"""
 
 
 class CollaborationPatternCypher:
@@ -102,16 +105,57 @@ class CollaborationPatternCypher:
     # Pattern occurrence queries: I_p(G)
     # ------------------------------------------------------------------
 
-    def robot_handover(self, objective_type: str = "Mission") -> str:
+    def robot_handover(self, objective_type: str = "Mission", *, include_evidence: bool = True) -> str:
         """Robot handover over Mission or Segment perspective.
 
         Returns tuples: <e_i, e_j, objective, fromRobot, toRobot>.
         """
         s = self.s
+        if not include_evidence:
+            return f"""
+                {self._handover_match(objective_type)}
+                RETURN e_i, e_j, o AS objective, ro_i AS fromRobot, ro_j AS toRobot,
+                  {s.df_transition_expr('df', 'e_i', 'e_j')} AS transitionTime
+                """.strip()
+        return f"""
+            {self._handover_match(objective_type)}
+            WITH e_i, e_j, o, ro_i, ro_j, {s.df_transition_expr('df', 'e_i', 'e_j')} AS transitionTime,
+              {s.pre_task_control_expr('ro_i', 'e_i')} AS fromTaskPreparationEvents,
+              {s.pre_task_control_expr('ro_j', 'e_j')} AS toTaskPreparationEvents,
+              {self._transition_control_expr('ro_i')} AS fromRobotControlEvents,
+              {self._transition_control_expr('ro_j')} AS toRobotControlEvents
+            CALL (e_j, ro_i) {{
+              OPTIONAL MATCH (e_j)-[:REQ]->(targetCapability:Capability)
+              WITH ro_i, collect(DISTINCT targetCapability) AS targetRequiredCapabilities
+              RETURN targetRequiredCapabilities,
+                [capability IN targetRequiredCapabilities
+                  WHERE NOT EXISTS {{ MATCH (ro_i)-[:HAS]->(capability) }} | capability
+                ] AS sourceMissingTargetCapabilities
+            }}
+            RETURN e_i, e_j, o AS objective, ro_i AS fromRobot, ro_j AS toRobot,
+              transitionTime, fromTaskPreparationEvents, toTaskPreparationEvents,
+              fromRobotControlEvents, toRobotControlEvents,
+              targetRequiredCapabilities, sourceMissingTargetCapabilities,
+              size(targetRequiredCapabilities) > 0 AND
+                size(sourceMissingTargetCapabilities) > 0 AS capabilityDriven,
+              e_i.{s.event_activity_prop} AS fromActivity, e_j.{s.event_activity_prop} AS toActivity
+            ORDER BY objective.{s.entity_id_prop}, e_i.{s.event_start_prop}
+            """.strip()
+
+    @staticmethod
+    def _transition_control_expr(robot: str) -> str:
+        return f"""COLLECT {{
+          MATCH ({robot})<-[:CORR]-(ce:Event)
+          WHERE ce.Type = 'Control' AND ce.start IS NOT NULL AND ce.end IS NOT NULL
+            AND ce.start <= e_j.start AND ce.end >= e_i.end
+          RETURN ce
+        }}"""
+
+    def _handover_match(self, objective_type: str) -> str:
+        s = self.s
         pred = s.df_perspective_predicate("df", "o", objective_type)
         from_robot_pred = s.df_perspective_predicate("df_ro_ik", "ro_i", "Robot")
         to_robot_pred = s.df_perspective_predicate("df_ro_lj", "ro_j", "Robot")
-        transition_expr = s.df_transition_expr("df", "e_i", "e_j")
         segment_consistency = ""
         if objective_type == "Mission":
             segment_consistency = f"""
@@ -167,41 +211,36 @@ class CollaborationPatternCypher:
                   AND e_i.{s.event_start_prop} < e_l.{s.event_end_prop}
               }}
               {segment_consistency}
-            WITH e_i, e_j, o, ro_i, ro_j, df, {transition_expr} AS transitionTime,
-              {s.pre_task_control_expr('ro_i', 'e_i')} AS fromTaskPreparationEvents,
-              {s.pre_task_control_expr('ro_j', 'e_j')} AS toTaskPreparationEvents,
-              [(ro_i)<-[:CORR]-(ce:Event)
-                WHERE ce.Type = 'Control' AND ce.start IS NOT NULL AND ce.end IS NOT NULL
-                  AND ce.start <= e_j.start AND e_i.end <= ce.end | ce] AS fromRobotControlEvents,
-              [(ro_j)<-[:CORR]-(ce:Event)
-                WHERE ce.Type = 'Control' AND ce.start IS NOT NULL AND ce.end IS NOT NULL
-                  AND ce.start <= e_j.start AND e_i.end <= ce.end | ce] AS toRobotControlEvents
-            CALL (e_j, ro_i) {{
-              OPTIONAL MATCH (e_j)-[:REQ]->(targetCapability:Capability)
-              WITH ro_i, collect(DISTINCT targetCapability) AS targetRequiredCapabilities
-              RETURN targetRequiredCapabilities,
-                [capability IN targetRequiredCapabilities
-                  WHERE NOT EXISTS {{ MATCH (ro_i)-[:HAS]->(capability) }} | capability
-                ] AS sourceMissingTargetCapabilities
-            }}
-            RETURN e_i, e_j, o AS objective, ro_i AS fromRobot, ro_j AS toRobot,
-              transitionTime, fromTaskPreparationEvents, toTaskPreparationEvents,
-              fromRobotControlEvents, toRobotControlEvents,
-              targetRequiredCapabilities, sourceMissingTargetCapabilities,
-              size(targetRequiredCapabilities) > 0 AND
-                size(sourceMissingTargetCapabilities) > 0 AS capabilityDriven,
-              e_i.{s.event_activity_prop} AS fromActivity, e_j.{s.event_activity_prop} AS toActivity
-            ORDER BY objective.{s.entity_id_prop}, e_i.{s.event_start_prop}
             """.strip()
 
-    def objective_switch(self, objective_type: str = "Mission") -> str:
+    def objective_switch(self, objective_type: str = "Mission", *, include_evidence: bool = True) -> str:
         """Objective switch over the robot perspective.
 
         Returns tuples: <e_i, e_j, robot, fromObjective, toObjective>.
         """
         s = self.s
+        if not include_evidence:
+            return f"""
+                {self._objective_switch_match(objective_type)}
+                RETURN e_i, e_j, ro AS robot, o_i AS fromObjective, o_j AS toObjective,
+                  {s.df_transition_expr('df', 'e_i', 'e_j')} AS switchTime
+                """.strip()
+        return f"""
+                {self._objective_switch_match(objective_type)}
+                WITH e_i, e_j, ro AS robot, o_i AS fromObjective, o_j AS toObjective,
+                     {s.df_transition_expr('df', 'e_i', 'e_j')} AS switchTime
+                ORDER BY robot.{s.entity_id_prop}, e_i.{s.event_start_prop}
+                RETURN e_i, e_j, robot, fromObjective, toObjective, switchTime,
+                  {s.pre_task_control_expr('robot', 'e_i')} AS fromTaskPreparationEvents,
+                  {s.pre_task_control_expr('robot', 'e_j')} AS toTaskPreparationEvents,
+                  {self._transition_control_expr('robot')} AS controlEvents,
+                  e_i.{s.event_activity_prop} AS fromActivity, e_j.{s.event_activity_prop} AS toActivity
+                ORDER BY robot.{s.entity_id_prop}, e_i.{s.event_start_prop}
+                """.strip()
+
+    def _objective_switch_match(self, objective_type: str) -> str:
+        s = self.s
         pred = s.df_perspective_predicate("df", "ro", "Robot")
-        transition_expr = s.df_transition_expr("df", "e_i", "e_j")
         return f"""
                 MATCH {s.event('e_i')}-{s.rel(s.df_rel, 'df')}->{s.event('e_j')}
                 MATCH {s.event('e_i')}-{s.rel(s.corr_rel)}->{s.entity('ro')}<-{s.rel(s.corr_rel)}-{s.event('e_j')}
@@ -213,19 +252,9 @@ class CollaborationPatternCypher:
                   AND {s.event_type_filter('e_i', 'Task')} AND {s.event_type_filter('e_j', 'Task')}
                   AND {pred}
                   AND o_i <> o_j
-                WITH e_i, e_j, ro, o_i, o_j, df, {transition_expr} AS switchTime,
-                  {s.pre_task_control_expr('ro', 'e_i')} AS fromTaskPreparationEvents,
-                  {s.pre_task_control_expr('ro', 'e_j')} AS toTaskPreparationEvents,
-                  [(ro)<-[:CORR]-(ce:Event)
-                    WHERE ce.Type = 'Control' AND ce.start IS NOT NULL AND ce.end IS NOT NULL
-                      AND ce.start <= e_j.start AND e_i.end <= ce.end | ce] AS controlEvents
-                RETURN e_i, e_j, ro AS robot, o_i AS fromObjective, o_j AS toObjective,
-                  switchTime, fromTaskPreparationEvents, toTaskPreparationEvents, controlEvents,
-                  e_i.{s.event_activity_prop} AS fromActivity, e_j.{s.event_activity_prop} AS toActivity
-                ORDER BY robot.{s.entity_id_prop}, e_i.{s.event_start_prop}
                 """.strip()
 
-    def capability_driven_return(self, objective_type: str = "Mission") -> str:
+    def capability_driven_return(self, objective_type: str = "Mission", *, include_evidence: bool = True) -> str:
         """Capability-driven return over Mission or Segment perspective.
 
         Returns tuples: <e_i, e_j, e_k, objective, returningRobot, intermediateRobot, capabilities>.
@@ -266,6 +295,14 @@ class CollaborationPatternCypher:
             segment_parent_predicate = (
                 f"AND {s.type_filter('parent_mission', 'Mission')}"
             )
+        evidence = ""
+        ordering = ""
+        if include_evidence:
+            evidence = f"""
+                  {s.pre_task_control_expr('ro_a', 'e_i')} AS firstTaskPreparationEvents,
+                  {s.pre_task_control_expr('ro_b', 'e_j')} AS intermediateTaskPreparationEvents,
+                  {s.pre_task_control_expr('ro_a', 'e_k')} AS returnTaskPreparationEvents,"""
+            ordering = f"ORDER BY objective.{s.entity_id_prop}, e_i.{s.event_start_prop}"
         return f"""
                 MATCH {s.event('e_i')}-{s.rel(s.df_rel, 'df_ij')}->{s.event('e_j')}-{s.rel(s.df_rel, 'df_jk')}->{s.event('e_k')}
                 MATCH {s.event('e_i')}-{s.rel(s.corr_rel)}->{s.entity('o')}<-{s.rel(s.corr_rel)}-{s.event('e_j')}
@@ -292,104 +329,88 @@ class CollaborationPatternCypher:
                   {intermediate_duration} AS intermediateDuration
                 RETURN e_i, e_j, e_k, o AS objective,
                   ro_a AS returningRobot, ro_b AS intermediateRobot,
-                  missingCapabilitiesForReturningRobot AS capabilities,
-                  {s.pre_task_control_expr('ro_a', 'e_i')} AS firstTaskPreparationEvents,
-                  {s.pre_task_control_expr('ro_b', 'e_j')} AS intermediateTaskPreparationEvents,
-                  {s.pre_task_control_expr('ro_a', 'e_k')} AS returnTaskPreparationEvents,
+                  missingCapabilitiesForReturningRobot AS capabilities,{evidence}
                   transitionToIntermediate, transitionBack,
                   e_j.{s.event_activity_prop} AS intermediateActivity,
                   intermediateDuration,
                   {return_time} AS returnTime
-                ORDER BY objective.{s.entity_id_prop}, e_i.{s.event_start_prop}
+                {ordering}
                 """.strip()
 
-    def parallel_collaboration_mission(self) -> str:
+    def parallel_collaboration_mission(self, *, include_evidence: bool = True) -> str:
         """Parallel collaboration between mission instances."""
+        return self._parallel_collaboration("Mission", include_evidence)
+
+    def parallel_collaboration_segment(self, *, include_evidence: bool = True) -> str:
+        """Parallel collaboration between segment instances of the same mission."""
+        return self._parallel_collaboration("Segment", include_evidence)
+
+    def _parallel_collaboration(self, objective_type: str, include_evidence: bool) -> str:
         s = self.s
-        overlap_duration = s.seconds_between("overlapStart", "overlapEnd")
-        return f"""
-            MATCH {s.entity('m1')}, {s.entity('m2')}
-            WHERE {s.type_filter('m1', 'Mission')}
-              AND {s.type_filter('m2', 'Mission')}
-              AND m1.{s.entity_id_prop} < m2.{s.entity_id_prop}
-            MATCH {s.entity('m1')}<-{s.rel(s.corr_rel)}-{s.event('e1')}
-            WHERE {s.event_type_filter('e1', 'Task')}
-            WITH m1, m2, min(e1.{s.event_start_prop}) AS start1, max(e1.{s.event_end_prop}) AS end1
-            MATCH {s.entity('m2')}<-{s.rel(s.corr_rel)}-{s.event('e2')}
-            WHERE {s.event_type_filter('e2', 'Task')}
-            WITH m1, m2, start1, end1, min(e2.{s.event_start_prop}) AS start2, max(e2.{s.event_end_prop}) AS end2
-            WHERE start1 < end2 AND start2 < end1
-            OPTIONAL MATCH {s.entity('m1')}<-{s.rel(s.corr_rel)}-{s.event('ev1')}-{s.rel(s.corr_rel)}->{s.entity('r1')}
-            WHERE {s.type_filter('r1', 'Robot')} AND {s.event_type_filter('ev1', 'Task')}
-            WITH m1, m2, start1, end1, start2, end2, collect(DISTINCT r1) AS team1
-            OPTIONAL MATCH {s.entity('m2')}<-{s.rel(s.corr_rel)}-{s.event('ev2')}-{s.rel(s.corr_rel)}->{s.entity('r2')}
-            WHERE {s.type_filter('r2', 'Robot')} AND {s.event_type_filter('ev2', 'Task')}
-            WITH
-              m1, m2, start1, end1, start2, end2, team1, collect(DISTINCT r2) AS team2
-            OPTIONAL MATCH {s.entity('m1')}<-{s.rel(s.corr_rel)}-{s.event('reqEvent1')}-{s.rel(s.req_rel)}->{s.capability('cap1')}
-            WHERE {s.event_type_filter('reqEvent1', 'Task')}
-            WITH m1, m2, start1, end1, start2, end2, team1, team2, collect(DISTINCT cap1) AS req1
-            OPTIONAL MATCH {s.entity('m2')}<-{s.rel(s.corr_rel)}-{s.event('reqEvent2')}-{s.rel(s.req_rel)}->{s.capability('cap2')}
-            WHERE {s.event_type_filter('reqEvent2', 'Task')}
-            WITH m1, m2, start1, end1, start2, end2, team1, team2, req1, collect(DISTINCT cap2) AS req2
-            WITH m1, m2, start1, end1, start2, end2, team1, team2,
-              [r IN team1 WHERE r IN team2] AS sharedRobots,
-              [c IN req1 WHERE c IN req2] AS sharedRequiredCapabilities,
-              CASE WHEN start1 >= start2 THEN start1 ELSE start2 END AS overlapStart,
-              CASE WHEN end1 <= end2 THEN end1 ELSE end2 END AS overlapEnd
-            RETURN m1 AS mission1, m2 AS mission2, team1, team2, sharedRobots, 
+        mission_scope = objective_type == "Mission"
+        left, right = ("m1", "m2") if mission_scope else ("s1", "s2")
+        first, second = ("mission1", "mission2") if mission_scope else ("segment1", "segment2")
+        parent = "" if mission_scope else "m, "
+        parent_return = "" if mission_scope else "m AS mission, "
+        parent_order = "" if mission_scope else f"mission.{s.entity_id_prop}, "
+        parent_match = "" if mission_scope else f"""
+            MATCH (objective)-{s.rel(s.part_of_rel)}->{s.entity('m')}
+            WHERE {s.type_filter('m', 'Mission')}
+            WITH DISTINCT m, objective, startTime, endTime"""
+        summaries = ""
+        summary_properties = ""
+        evidence = ""
+        ordering = ""
+        if include_evidence:
+            summaries = f"""
+            WITH {parent}objective, startTime, endTime,
+              COLLECT {{
+                MATCH (objective)<-{s.rel(s.corr_rel)}-{s.event('ev')}-{s.rel(s.corr_rel)}->{s.entity('r')}
+                WHERE {s.type_filter('r', 'Robot')} AND {s.event_type_filter('ev', 'Task')}
+                RETURN DISTINCT r
+              }} AS team,
+              COLLECT {{
+                MATCH (objective)<-{s.rel(s.corr_rel)}-{s.event('ev')}-{s.rel(s.req_rel)}->{s.capability('cap')}
+                WHERE {s.event_type_filter('ev', 'Task')}
+                RETURN DISTINCT cap
+              }} AS requirements"""
+            summary_properties = ", team: team, requirements: requirements"
+            evidence = """
+              leftSpan.team AS team1, rightSpan.team AS team2, sharedRobots,
               size(sharedRobots) AS robotCompetition, sharedRequiredCapabilities,
               [c IN sharedRequiredCapabilities |
-                {{capability: c, providers: [r IN sharedRobots WHERE EXISTS {{ MATCH (r)-[:HAS]->(c) }} | r]}}]
-                AS sharedCapabilityProviders,
-              start1, end1,
-              start2, end2, overlapStart, overlapEnd, {overlap_duration} AS overlapDuration
-            ORDER BY mission1.{s.entity_id_prop}, mission2.{s.entity_id_prop}
-            """.strip()
-
-    def parallel_collaboration_segment(self) -> str:
-        """Parallel collaboration between segment instances of the same mission."""
-        s = self.s
-        overlap_duration = s.seconds_between("overlapStart", "overlapEnd")
+                {capability: c, providers: [r IN sharedRobots WHERE EXISTS { MATCH (r)-[:HAS]->(c) } | r]}]
+                AS sharedCapabilityProviders,"""
+            ordering = f"ORDER BY {parent_order}{first}.{s.entity_id_prop}, {second}.{s.entity_id_prop}"
+        intersections = """
+              [r IN leftSpan.team WHERE r IN rightSpan.team] AS sharedRobots,
+              [c IN leftSpan.requirements WHERE c IN rightSpan.requirements] AS sharedRequiredCapabilities,
+        """ if include_evidence else ""
         return f"""
-                MATCH {s.entity('s1')}-{s.rel(s.part_of_rel)}->{s.entity('m')}<-{s.rel(s.part_of_rel)}-{s.entity('s2')}
-                WHERE {s.type_filter('s1', 'Segment')}
-                  AND {s.type_filter('s2', 'Segment')}
-                  AND {s.type_filter('m', 'Mission')}
-                  AND s1.{s.entity_id_prop} < s2.{s.entity_id_prop}
-                MATCH {s.entity('s1')}<-{s.rel(s.corr_rel)}-{s.event('e1')}
-                WHERE {s.event_type_filter('e1', 'Task')}
-                WITH s1, s2, m, min(e1.{s.event_start_prop}) AS start1, max(e1.{s.event_end_prop}) AS end1
-                MATCH {s.entity('s2')}<-{s.rel(s.corr_rel)}-{s.event('e2')}
-                WHERE {s.event_type_filter('e2', 'Task')}
-                WITH s1, s2, m, start1, end1, min(e2.{s.event_start_prop}) AS start2, max(e2.{s.event_end_prop}) AS end2
-                WHERE start1 < end2 AND start2 < end1
-                OPTIONAL MATCH {s.entity('s1')}<-{s.rel(s.corr_rel)}-{s.event('ev1')}-{s.rel(s.corr_rel)}->{s.entity('r1')}
-                WHERE {s.type_filter('r1', 'Robot')} AND {s.event_type_filter('ev1', 'Task')}
-                WITH s1, s2, m, start1, end1, start2, end2, collect(DISTINCT r1) AS team1
-                OPTIONAL MATCH {s.entity('s2')}<-{s.rel(s.corr_rel)}-{s.event('ev2')}-{s.rel(s.corr_rel)}->{s.entity('r2')}
-                WHERE {s.type_filter('r2', 'Robot')} AND {s.event_type_filter('ev2', 'Task')}
-                WITH s1, s2, m, start1, end1, start2, end2, team1, collect(DISTINCT r2) AS team2
-                OPTIONAL MATCH {s.entity('s1')}<-{s.rel(s.corr_rel)}-{s.event('reqEvent1')}-{s.rel(s.req_rel)}->{s.capability('cap1')}
-                WHERE {s.event_type_filter('reqEvent1', 'Task')}
-                WITH s1, s2, m, start1, end1, start2, end2, team1, team2, collect(DISTINCT cap1) AS req1
-                OPTIONAL MATCH {s.entity('s2')}<-{s.rel(s.corr_rel)}-{s.event('reqEvent2')}-{s.rel(s.req_rel)}->{s.capability('cap2')}
-                WHERE {s.event_type_filter('reqEvent2', 'Task')}
-                WITH s1, s2, m, start1, end1, start2, end2, team1, team2, req1, collect(DISTINCT cap2) AS req2
-                WITH s1, s2, m, start1, end1, start2, end2, team1, team2,
-                  [r IN team1 WHERE r IN team2] AS sharedRobots,
-                  [c IN req1 WHERE c IN req2] AS sharedRequiredCapabilities,
-                  CASE WHEN start1 >= start2 THEN start1 ELSE start2 END AS overlapStart,
-                  CASE WHEN end1 <= end2 THEN end1 ELSE end2 END AS overlapEnd
-                RETURN s1 AS segment1, s2 AS segment2, m AS mission, 
-                      team1, team2, sharedRobots, size(sharedRobots) AS robotCompetition,
-                      sharedRequiredCapabilities,
-                      [c IN sharedRequiredCapabilities |
-                        {{capability: c, providers: [r IN sharedRobots WHERE EXISTS {{ MATCH (r)-[:HAS]->(c) }} | r]}}]
-                        AS sharedCapabilityProviders,
-                      start1, end1, start2, end2, overlapStart, overlapEnd, {overlap_duration} AS overlapDuration
-                ORDER BY mission.{s.entity_id_prop}, segment1.{s.entity_id_prop}, segment2.{s.entity_id_prop}
-                """.strip()
+            MATCH {s.entity('objective')}<-{s.rel(s.corr_rel)}-{s.event('task')}
+            WHERE {s.type_filter('objective', objective_type)} AND {s.event_type_filter('task', 'Task')}
+            WITH objective, min(task.{s.event_start_prop}) AS startTime, max(task.{s.event_end_prop}) AS endTime
+            WHERE startTime IS NOT NULL AND endTime IS NOT NULL
+            {parent_match}
+            {summaries}
+            WITH {parent}collect({{objective: objective, start: startTime, end: endTime{summary_properties}}}) AS spans
+            UNWIND spans AS leftSpan
+            UNWIND spans AS rightSpan
+            WITH {parent}leftSpan, rightSpan, leftSpan.objective AS {left}, rightSpan.objective AS {right},
+                 leftSpan.start AS start1, leftSpan.end AS end1,
+                 rightSpan.start AS start2, rightSpan.end AS end2
+            WHERE {left}.{s.entity_id_prop} < {right}.{s.entity_id_prop}
+              AND start1 < end2 AND start2 < end1
+            WITH {parent}{left}, {right}, leftSpan, rightSpan, start1, end1, start2, end2,
+              {intersections}
+              CASE WHEN start1 >= start2 THEN start1 ELSE start2 END AS overlapStart,
+              CASE WHEN end1 <= end2 THEN end1 ELSE end2 END AS overlapEnd
+            RETURN {left} AS {first}, {right} AS {second}, {parent_return}
+              {evidence}
+              start1, end1, start2, end2, overlapStart, overlapEnd,
+              {s.seconds_between('overlapStart', 'overlapEnd')} AS overlapDuration
+            {ordering}
+            """.strip()
 
     def synchronization_diagnostics_parallel_segments(self) -> str:
         """Find the mission-only Task that joins two overlapping Segment branches.
@@ -422,6 +443,7 @@ class CollaborationPatternCypher:
                 max(branchEvent2.{s.event_end_prop}) AS end2
               WHERE start1 < end2 AND start2 < end1
               WITH mission, segment1, segment2, end1, end2, {latest_end} AS latestEnd
+              CALL (mission, latestEnd) {{
               MATCH {s.entity('mission')}<-{s.rel(s.corr_rel)}-{s.event('candidate')}
               WHERE candidate.{s.event_start_prop} >= latestEnd
                 AND {s.event_type_filter('candidate', 'Task')}
@@ -429,10 +451,10 @@ class CollaborationPatternCypher:
                   MATCH {s.event('candidate')}-{s.rel(s.corr_rel)}->{s.entity('seg')}
                   WHERE {s.type_filter('seg', 'Segment')}
                 }}
-              WITH mission, segment1, segment2, end1, end2, latestEnd, candidate
+              RETURN candidate AS downstreamEvent
               ORDER BY candidate.{s.event_start_prop} ASC, candidate.{s.event_id_prop} ASC
-              WITH mission, segment1, segment2, end1, end2, latestEnd, head(collect(candidate)) AS downstreamEvent
-              WHERE downstreamEvent IS NOT NULL
+              LIMIT 1
+              }}
               RETURN mission, segment1, segment2, downstreamEvent, latestEnd, 
                     toString(downstreamEvent.{s.event_id_prop}) AS downstreamEventId,
                     downstreamEvent.{s.event_start_prop} AS downstreamStart, {sync_delay} AS syncDelay,
@@ -453,11 +475,11 @@ class CollaborationPatternCypher:
         transitions that instantiate the handover pattern. Temporal transition
         values are reported separately and are never used as the denominator.
         """
-        occurrence_query = self.robot_handover(objective_type)
         s = self.s
         return f"""
-              CALL () {{{_indent(occurrence_query, 2)}}}
-              WITH objective, count(*) AS handoverCount, avg(transitionTime) AS avgTransitionTime
+              {self._handover_match(objective_type)}
+              WITH o AS objective, count(*) AS handoverCount,
+                avg({s.df_transition_expr('df', 'e_i', 'e_j')}) AS avgTransitionTime
               MATCH {s.entity('objective')}<-{s.rel(s.corr_rel)}-{s.event('a')}-{s.rel(s.df_rel, 'objectiveDf')}->{s.event('b')}
               MATCH {s.event('b')}-{s.rel(s.corr_rel)}->(objective)
               WHERE {s.event_type_filter('a', 'Task')} AND {s.event_type_filter('b', 'Task')}
@@ -472,11 +494,11 @@ class CollaborationPatternCypher:
 
     def switch_diagnostics_by_robot(self, objective_type: str = "Mission") -> str:
         """Objective-switch frequency normalized by robot Task transitions."""
-        occurrence_query = self.objective_switch(objective_type)
         s = self.s
         return f"""
-            CALL () {{{_indent(occurrence_query, 2)}}}
-            WITH robot, count(*) AS switchCount, avg(switchTime) AS avgSwitchTime
+            {self._objective_switch_match(objective_type)}
+            WITH ro AS robot, count(*) AS switchCount,
+                 avg({s.df_transition_expr('df', 'e_i', 'e_j')}) AS avgSwitchTime
             MATCH {s.entity('robot')}<-{s.rel(s.corr_rel)}-{s.event('a')}-{s.rel(s.df_rel, 'robotDf')}->{s.event('b')}
             MATCH {s.event('b')}-{s.rel(s.corr_rel)}->(robot)
             WHERE {s.event_type_filter('a', 'Task')} AND {s.event_type_filter('b', 'Task')}
@@ -497,7 +519,7 @@ class CollaborationPatternCypher:
         demand per provider is computed independently by
         :meth:`capability_demand_availability`.
         """
-        occurrence_query = self.capability_driven_return(objective_type)
+        occurrence_query = self.capability_driven_return(objective_type, include_evidence=False)
         s = self.s
         return f"""
               CALL () {{  {_indent(occurrence_query, 2)} }}
@@ -610,11 +632,10 @@ class CollaborationPatternCypher:
 
     def robot_handover_network(self, objective_type: str = "Mission") -> str:
         """Directed organizational network induced by formal handover occurrences."""
-        occurrence_query = self.robot_handover(objective_type)
         return f"""
-              CALL () {{{_indent(occurrence_query, 2)}}}
-              WITH fromRobot, toRobot, count(*) AS handoverCount,
-                avg(transitionTime) AS avgTransitionTime
+              {self._handover_match(objective_type)}
+              WITH ro_i AS fromRobot, ro_j AS toRobot, count(*) AS handoverCount,
+                avg({self.s.df_transition_expr('df', 'e_i', 'e_j')}) AS avgTransitionTime
               RETURN fromRobot, toRobot, handoverCount, avgTransitionTime
               ORDER BY handoverCount DESC
               """.strip()

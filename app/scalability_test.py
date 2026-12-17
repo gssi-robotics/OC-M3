@@ -25,18 +25,19 @@ from log_import import APP_DIR, build_ekg_steps, execute_ekg_load_plan
 
 
 DEFAULT_EVENT_DIR = APP_DIR.parent / "replication-data" / "scalability_analysis" / "event_data"
+BENCHMARK_INDEXES = {
+    "ekg_event_id": "FOR (e:Event) ON (e.event_id)",
+    "ekg_entity_type_id": "FOR (o:Entity) ON (o.type, o.id)",
+    "ekg_event_type_end": "FOR (e:Event) ON (e.Type, e.end)",
+}
 
 
 @measure_execution_time
 def create_benchmark_indexes(driver, database: str) -> None:
     with driver.session(database=database) as session:
-        session.run(
-            "CREATE RANGE INDEX ekg_event_id IF NOT EXISTS FOR (e:Event) ON (e.event_id)"
-        ).consume()
-        session.run(
-            "CREATE RANGE INDEX ekg_entity_type_id IF NOT EXISTS FOR (o:Entity) ON (o.type, o.id)"
-        ).consume()
-        for name in ("ekg_event_id", "ekg_entity_type_id"):
+        for name, schema in BENCHMARK_INDEXES.items():
+            session.run(f"CREATE RANGE INDEX {name} IF NOT EXISTS {schema}").consume()
+        for name in BENCHMARK_INDEXES:
             session.run("CALL db.awaitIndex($name, 60)", name=name).consume()
 
 
@@ -94,6 +95,8 @@ def main() -> None:
     parser.add_argument("--repetitions", type=int, default=1)
     parser.add_argument("--output", type=Path, required=True, help="New JSON Lines file")
     parser.add_argument("--indexes", action="store_true", help="Create EKG lookup indexes before import")
+    parser.add_argument("--full-occurrences", action="store_true",
+                        help="Benchmark occurrence queries with their full evidence and ordering")
     parser.add_argument("--include-performance-context", action="store_true",
                         help="Compute duration and transition tables and export them separately")
     parser.add_argument("--delete-db", action="store_true", help="Drop each run database after export")
@@ -123,13 +126,14 @@ def main() -> None:
     except (OSError, ValueError) as error:
         parser.error(str(error))
     factory = load_collaboration_patterns_module().CollaborationPatternCypher()
-    catalog = build_pattern_catalog(factory)
+    catalog = build_pattern_catalog(factory, include_evidence=args.full_occurrences)
     context_path = args.output.with_name(f"{args.output.stem}.performance-context.jsonl")
     output_paths = [args.output, context_path] if args.include_performance_context else [args.output]
     for path in output_paths:
         if path.exists():
             parser.error(f"Output already exists: {path}")
 
+    incomplete_runs = False
     with GraphDatabase.driver(args.uri, auth=(args.user, password)) as driver:
         driver.verify_connectivity()
         with (
@@ -149,9 +153,14 @@ def main() -> None:
                             create_benchmark_indexes(driver, database)
                         index_setup_seconds = index_times[0]
                     with collect_execution_times() as load_times:
-                        execute_ekg_load_plan(driver, database, steps)
+                        execute_ekg_load_plan(driver, database, steps,
+                                              on_step=lambda name: print(f"  Import: {name}", flush=True))
+                    print("  EKG summary", flush=True)
                     summary = neo4j_shared.fetch_ekg_summary(driver, database)
-                    query_times = measure_collaboration_queries(driver, database, catalog)
+                    query_times = measure_collaboration_queries(
+                        driver, database, catalog,
+                        on_query=lambda name: print(f"  Query: {name}", flush=True),
+                    )
                     run_info = {
                         "config": str(path),
                         "event_path": event_path,
@@ -159,6 +168,8 @@ def main() -> None:
                         "repetition": repetition,
                         "database": database,
                         "indexes_enabled": args.indexes,
+                        "index_names": list(BENCHMARK_INDEXES) if args.indexes else [],
+                        "occurrence_query_mode": "full" if args.full_occurrences else "compact",
                     }
                     output.write(json.dumps({
                         **run_info,
@@ -168,6 +179,10 @@ def main() -> None:
                         "query_execution_time": query_times,
                     }, allow_nan=False) + "\n")
                     output.flush()
+                    if not query_times["complete"]:
+                        incomplete_runs = True
+                        failed = ", ".join(item["query"] for item in query_times["queries"] if "error" in item)
+                        print(f"  Neo4j memory limit exceeded: {failed}", flush=True)
                     if context_output is not None:
                         context = fetch_execution_performance_context(driver, database, [log_name])
                         context_output.write(json.dumps({
@@ -178,6 +193,9 @@ def main() -> None:
                     if args.delete_db:
                         with driver.session(database="system") as session:
                             session.run(f"DROP DATABASE `{database}` WAIT 30 SECONDS").consume()
+
+    if incomplete_runs:
+        raise SystemExit("Some query timings are incomplete. See the JSONL export for details.")
 
 
 if __name__ == "__main__":

@@ -7,7 +7,7 @@ from __future__ import annotations
 import importlib.util
 import json
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 import pandas as pd
 import streamlit as st
@@ -618,10 +618,13 @@ def build_ekg_steps(config: Dict[str, Any], include_cleanup: bool) -> List[Dict[
 
 
 @measure_execution_time
-def execute_ekg_load_plan(driver: Any, database: str, steps: List[Dict[str, str]]) -> None:
+def execute_ekg_load_plan(driver: Any, database: str, steps: List[Dict[str, str]], *,
+                          on_step: Optional[Callable[[str], None]] = None) -> None:
     """Execute construction steps and consume each result before continuing."""
     with driver.session(**neo4j_shared.session_kwargs(database)) as session:
         for step in steps:
+            if on_step is not None:
+                on_step(step["name"])
             session.run(step["query"]).consume()
 
 

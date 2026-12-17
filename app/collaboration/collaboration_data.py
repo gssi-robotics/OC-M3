@@ -4,7 +4,7 @@ import importlib.util
 import sys
 from collections import Counter
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 import neo4j_shared
 from execution_timing import collect_execution_times, measure_execution_time
@@ -134,16 +134,44 @@ def occurrence_count_from_rows(driver: Any, database: Optional[str], query: str,
     return len(run_pattern_query(driver, database, query, log_name))
 
 
+@measure_execution_time
+def _count_benchmark_rows(driver: Any, database: Optional[str], query: str) -> int:
+    """Measure the full result stream, retaining only its row count."""
+    with driver.session(**neo4j_shared.session_kwargs(database)) as session:
+        count = 0
+        for record in session.run(query):
+            normalize_value(record.data())
+            count += 1
+        return count
+
+
 def measure_collaboration_queries(
-    driver: Any, database: Optional[str], catalog: Dict[str, Dict[str, str]]
+    driver: Any, database: Optional[str], catalog: Dict[str, Dict[str, str]], *,
+    on_query: Optional[Callable[[str], None]] = None,
 ) -> Dict[str, Any]:
     """Run each catalog query once and report client-side execution times."""
     queries = []
+    failed_phases = set()
     totals = {"revealing": 0.0, "diagnosis": 0.0}
     for group, phase in (("Occurrences", "revealing"), ("Diagnostics", "diagnosis")):
         for name, query in catalog[group].items():
-            with collect_execution_times() as timings:
-                row_count = len(run_pattern_query(driver, database, query, log_name=None))
+            if on_query is not None:
+                on_query(name)
+            try:
+                with collect_execution_times() as timings:
+                    row_count = _count_benchmark_rows(driver, database, query)
+            except Exception as error:
+                if getattr(error, "code", None) != "Neo.TransientError.General.MemoryPoolOutOfMemoryError":
+                    raise
+                failed_phases.add(phase)
+                queries.append({
+                    "query": name,
+                    "phase": phase,
+                    "seconds": timings[0],
+                    "row_count": None,
+                    "error": str(error),
+                })
+                continue
             seconds = timings[0]
             totals[phase] += seconds
             queries.append({
@@ -152,8 +180,15 @@ def measure_collaboration_queries(
                 "seconds": seconds,
                 "row_count": row_count,
             })
-    totals["overall"] = totals["revealing"] + totals["diagnosis"]
-    return {"queries": queries, "totals_seconds": totals}
+    overall = totals["revealing"] + totals["diagnosis"]
+    return {
+        "complete": not failed_phases,
+        "queries": queries,
+        "totals_seconds": {
+            **{phase: None if phase in failed_phases else seconds for phase, seconds in totals.items()},
+            "overall": None if failed_phases else overall,
+        },
+    }
 
 
 def load_collaboration_patterns_module() -> Any:
@@ -181,7 +216,7 @@ def _maybe_call(obj: Any, name: str, *args: Any) -> Optional[str]:
     return None
 
 
-def build_pattern_catalog(factory: Any) -> Dict[str, Dict[str, str]]:
+def build_pattern_catalog(factory: Any, *, include_evidence: bool = True) -> Dict[str, Dict[str, str]]:
     occurrences: Dict[str, str] = {}
     diagnostics: Dict[str, str] = {}
 
@@ -192,7 +227,8 @@ def build_pattern_catalog(factory: Any) -> Dict[str, Dict[str, str]]:
             (f"capability_driven_return_{objective.lower()}", "capability_driven_return"),
         ]
         for key, method in occurrence_specs:
-            query = _maybe_call(factory, method, objective)
+            query = (_maybe_call(factory, method, objective) if include_evidence
+                     else getattr(factory, method)(objective, include_evidence=False))
             if query:
                 occurrences[key] = query
 
@@ -200,7 +236,8 @@ def build_pattern_catalog(factory: Any) -> Dict[str, Dict[str, str]]:
         ("parallel_collaboration_mission", "parallel_collaboration_mission"),
         ("parallel_collaboration_segment", "parallel_collaboration_segment"),
     ):
-        query = _maybe_call(factory, method)
+        query = (_maybe_call(factory, method) if include_evidence
+                 else getattr(factory, method)(include_evidence=False))
         if query:
             occurrences[key] = query
 

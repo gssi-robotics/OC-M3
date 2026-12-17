@@ -114,6 +114,17 @@ Each repetition creates a fresh Neo4j database, so the connection needs multi-da
 
 The main output (`scalability.jsonl` in the example) contains EKG counts, loading time, and query timings, with one record per repetition. Revealing and diagnosis totals sum the respective query times. Overall is their sum. Query timings include result consumption and normalization. Loading timing covers construction queries after database creation.
 
+The runner defaults to compact occurrence queries. They use the same
+matches and return one row per match with its temporal metrics, without
+sorting or attaching UI evidence. Use `--full-occurrences` to benchmark those
+queries with evidence and ordering. The export records `occurrence_query_mode`.
+Compare timings within the same mode.
+
+If Neo4j rejects a timed query because of its transaction memory limit, the
+runner records the failure and continues with the remaining queries. Affected
+phase totals and the overall total are `null`. The runner exits nonzero after
+exporting the incomplete results.
+
 Add `--include-performance-context` to compute the duration and activity-transition tables after the timed analysis and write them to `scalability.performance-context.jsonl`. Both files share the run identifiers. By default the runner skips these extra queries and writes only the main file.
 
 For a batch of logs that share the same schema, place the event CSVs in
@@ -129,6 +140,21 @@ relative to that config, and skips those tables when scanning for event CSVs.
 It processes the event files by increasing byte size, uses each filename stem
 as `log_name`, and records the actual CSV path as `event_path` in both exports.
 Pass a path to `--event-dir` to scan a different directory.
+
+To compare baseline and indexed runs on the same logs, use separate output files:
+
+```bash
+python app/scalability_test.py --event-dir --repetitions 3 --delete-db --output baseline.jsonl
+python app/scalability_test.py --event-dir --repetitions 3 --delete-db --output indexed.jsonl --indexes
+```
+
+`--indexes` requires index creation privileges. It creates non-unique range
+indexes on `Event(event_id)`, `Entity(type, id)`, and `Event(Type, end)` and waits
+for them before import. The timestamp index supports Control event and previous
+Task lookups. The export records `indexes_enabled`, `index_names`, and `index_setup_seconds`
+(`null` for baseline). EKG loading time includes maintaining the indexes during
+import. Compare EKG counts and each query's `row_count` for the same event log
+alongside the timing measurements.
 
 ## Use the replication data
 

@@ -6,3 +6,5 @@ robot4,manipulation;movement;localization
 robot5,visual_sensing;localization 
 robot6,manipulation;localization
 robot7,loading;movement;unloading;localization
+robot8,loading;movement;unloading;localization
+robot9,loading;movement;unloading;localization
