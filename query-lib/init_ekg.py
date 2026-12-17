@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
 from urllib.parse import quote
@@ -39,6 +40,13 @@ def line_value(column: str) -> str:
 def csv_uri(path: str) -> str:
     """Convert a local path to a file:/// URI for LOAD CSV."""
     p = Path(path).expanduser()
+    import_root = os.environ.get("OC_M3_CSV_ROOT")
+    if import_root and p.is_absolute():
+        root = Path(import_root).resolve()
+        try:
+            p = p.resolve().relative_to(root)
+        except ValueError as exc:
+            raise ValueError(f"CSV file must be inside {root}: {path}") from exc
     if p.is_absolute():
         # Keep / separators and escape spaces/special characters.
         return "file:///" + quote(str(p).replace("\\", "/").lstrip("/"))

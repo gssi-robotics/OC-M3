@@ -36,7 +36,7 @@
   "entities": {
     "robot_id": {
       "type": "Robot",
-      "path": "robot_table.csv",
+      "path": "robot_table_{robot_count}.csv",
       "event_column": "robot_id",
       "entity_id": "robot_id",
       "attr": [

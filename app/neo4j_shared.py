@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -159,9 +160,9 @@ def _select_discovered_database() -> None:
 
 def ensure_defaults() -> None:
     defaults = {
-        "shared_neo4j_uri": DEFAULT_URI,
-        "shared_neo4j_user": DEFAULT_USER,
-        "shared_neo4j_password": DEFAULT_PASSWORD,
+        "shared_neo4j_uri": os.environ.get("NEO4J_URI", DEFAULT_URI),
+        "shared_neo4j_user": os.environ.get("NEO4J_USER", DEFAULT_USER),
+        "shared_neo4j_password": os.environ.get("NEO4J_PASSWORD", DEFAULT_PASSWORD),
         "shared_neo4j_database": DEFAULT_DATABASE,
     }
     for key, value in defaults.items():

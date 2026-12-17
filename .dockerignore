@@ -1,0 +1,8 @@
+**
+!Dockerfile
+!app/
+!app/**
+!query-lib/
+!query-lib/**
+**/__pycache__
+app/ekg_uploaded_inputs
