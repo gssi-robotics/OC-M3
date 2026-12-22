@@ -1,0 +1,51 @@
+Phase,Query,Label,Method,Occurrence proxy,Events,Occurrences,Absolute correlation gain
+Revealing,handover_mission,Robot handover (mission),Pearson,handover_mission_row_count,-0.15174277866907526,0.02429873358199116,-0.1274440450870841
+Revealing,handover_mission,Robot handover (mission),Spearman,handover_mission_row_count,-0.08277471710378652,-0.11133427489344803,0.028559557789661516
+Revealing,objective_switch_mission,Objective switch (mission),Pearson,objective_switch_mission_row_count,0.5159441643112964,0.8906195804964506,0.3746754161851542
+Revealing,objective_switch_mission,Objective switch (mission),Spearman,objective_switch_mission_row_count,0.8140147097740895,0.8661763511752296,0.0521616414011401
+Revealing,capability_driven_return_mission,Capability-driven return (mission),Pearson,capability_driven_return_mission_row_count,0.6831070788121545,-0.01954681955724355,-0.6635602592549109
+Revealing,capability_driven_return_mission,Capability-driven return (mission),Spearman,capability_driven_return_mission_row_count,0.7039379056518081,-0.07624427870582724,-0.6276936269459809
+Revealing,parallel_collaboration_mission,Parallel collaboration (mission),Pearson,parallel_collaboration_mission_row_count,0.2972507030698392,0.9293395423573606,0.6320888392875215
+Revealing,parallel_collaboration_mission,Parallel collaboration (mission),Spearman,parallel_collaboration_mission_row_count,0.7583249656767224,0.7904098366456286,0.03208487096890622
+Revealing,handover_segment,Robot handover (segment),Pearson,handover_segment_row_count,0.5075949299021887,0.5137901222167917,0.006195192314602971
+Revealing,handover_segment,Robot handover (segment),Spearman,handover_segment_row_count,0.2691670964706081,0.2761147448570243,0.006947648386416205
+Revealing,objective_switch_segment,Objective switch (segment),Pearson,objective_switch_segment_row_count,0.9990140330274361,0.9995164802125882,0.0005024471851521328
+Revealing,objective_switch_segment,Objective switch (segment),Spearman,objective_switch_segment_row_count,0.9669715312812831,0.9918567009106306,0.024885169629347503
+Revealing,capability_driven_return_segment,Capability-driven return (segment),Pearson,capability_driven_return_segment_row_count,0.9071499820979075,0.8630990407836676,-0.04405094131423992
+Revealing,capability_driven_return_segment,Capability-driven return (segment),Spearman,capability_driven_return_segment_row_count,0.8570575626680584,0.8212282239245489,-0.035829338743509576
+Revealing,parallel_collaboration_segment,Parallel collaboration (segment),Pearson,parallel_collaboration_segment_row_count,0.9602128263032442,0.9997671137160914,0.03955428741284717
+Revealing,parallel_collaboration_segment,Parallel collaboration (segment),Spearman,parallel_collaboration_segment_row_count,0.8913072980729694,0.9981258058084418,0.10681850773547241
+Diagnosis,handover_diagnostics_by_mission,Handover diagnostics (mission),Pearson,handover_mission_row_count,0.4669876366718826,0.16035559126022944,-0.3066320454116531
+Diagnosis,handover_diagnostics_by_mission,Handover diagnostics (mission),Spearman,handover_mission_row_count,0.5306809240155547,0.3543589207725152,-0.17632200324303948
+Diagnosis,switch_diagnostics_by_robot_mission,Switch diagnostics (mission),Pearson,objective_switch_mission_row_count,0.9601896336892792,0.7176734516882135,-0.24251618200106573
+Diagnosis,switch_diagnostics_by_robot_mission,Switch diagnostics (mission),Spearman,objective_switch_mission_row_count,0.9592097053495838,0.7945830056933316,-0.1646266996562522
+Diagnosis,cap_return_diagnostics_by_capability_mission,Capability-return diagnostics (mission),Pearson,capability_driven_return_mission_row_count,0.8202645635518147,0.026239569488688642,-0.794024994063126
+Diagnosis,cap_return_diagnostics_by_capability_mission,Capability-return diagnostics (mission),Spearman,capability_driven_return_mission_row_count,0.5253073522166859,-0.0864011541994987,-0.4389061980171872
+Diagnosis,allocation_continuity_mission,Allocation continuity (mission),Pearson,,0.9687435454299695,,
+Diagnosis,allocation_continuity_mission,Allocation continuity (mission),Spearman,,0.9505794233695825,,
+Diagnosis,resource_participation_mission,Resource participation (mission),Pearson,,0.8094538216385552,,
+Diagnosis,resource_participation_mission,Resource participation (mission),Spearman,,0.9329389098884476,,
+Diagnosis,capability_demand_availability_mission,Capability demand / availability (mission),Pearson,,0.6223861961081085,,
+Diagnosis,capability_demand_availability_mission,Capability demand / availability (mission),Spearman,,0.8389285426597537,,
+Diagnosis,objective_performance_mission,Objective performance (mission),Pearson,,0.9689091564819214,,
+Diagnosis,objective_performance_mission,Objective performance (mission),Spearman,,0.9678942658326042,,
+Diagnosis,robot_handover_network_mission,Handover network (mission),Pearson,handover_mission_row_count,0.3866182529013712,0.100692045153759,-0.2859262077476122
+Diagnosis,robot_handover_network_mission,Handover network (mission),Spearman,handover_mission_row_count,0.6000488508736787,0.3290087957723981,-0.27104005510128054
+Diagnosis,handover_diagnostics_by_segment,Handover diagnostics (segment),Pearson,handover_segment_row_count,0.7856394970343886,0.7871904574831856,0.0015509604487969897
+Diagnosis,handover_diagnostics_by_segment,Handover diagnostics (segment),Spearman,handover_segment_row_count,0.7291774095555857,0.7322170057246427,0.003039596169056913
+Diagnosis,switch_diagnostics_by_robot_segment,Switch diagnostics (segment),Pearson,objective_switch_segment_row_count,0.9905031298432763,0.9898570471569998,-0.0006460826862764169
+Diagnosis,switch_diagnostics_by_robot_segment,Switch diagnostics (segment),Spearman,objective_switch_segment_row_count,0.9756560917643035,0.9678067546323925,-0.007849337131910938
+Diagnosis,cap_return_diagnostics_by_capability_segment,Capability-return diagnostics (segment),Pearson,capability_driven_return_segment_row_count,0.7777531533879063,0.5526439219984037,-0.22510923138950256
+Diagnosis,cap_return_diagnostics_by_capability_segment,Capability-return diagnostics (segment),Spearman,capability_driven_return_segment_row_count,0.8113550631261645,0.727573632973388,-0.0837814301527765
+Diagnosis,allocation_continuity_segment,Allocation continuity (segment),Pearson,,0.9923899369010003,,
+Diagnosis,allocation_continuity_segment,Allocation continuity (segment),Spearman,,0.9596439333737349,,
+Diagnosis,resource_participation_segment,Resource participation (segment),Pearson,,0.8342165463190065,,
+Diagnosis,resource_participation_segment,Resource participation (segment),Spearman,,0.8525524469174917,,
+Diagnosis,capability_demand_availability_segment,Capability demand / availability (segment),Pearson,,0.717294457766564,,
+Diagnosis,capability_demand_availability_segment,Capability demand / availability (segment),Spearman,,0.7763454286789893,,
+Diagnosis,objective_performance_segment,Objective performance (segment),Pearson,,0.9855965904494824,,
+Diagnosis,objective_performance_segment,Objective performance (segment),Spearman,,0.9295193641982584,,
+Diagnosis,robot_handover_network_segment,Handover network (segment),Pearson,handover_segment_row_count,0.9560998462600712,0.9564498881781238,0.00035004191805265705
+Diagnosis,robot_handover_network_segment,Handover network (segment),Spearman,handover_segment_row_count,0.938041089172222,0.9353271640212784,-0.002713925150943597
+Diagnosis,sync_diagnostics_parallel_segments,Parallel overlap time (segment),Pearson,parallel_collaboration_segment_row_count,0.8750912671297848,0.9421096998033501,0.06701843267356533
+Diagnosis,sync_diagnostics_parallel_segments,Parallel overlap time (segment),Spearman,parallel_collaboration_segment_row_count,0.8066328333635223,0.9769284052276699,0.17029557186414757
