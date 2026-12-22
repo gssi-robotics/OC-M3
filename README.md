@@ -48,14 +48,20 @@ The personalized aggregation module creates `Class` nodes, `OBS` relations, and 
 OC-M3/
 ├── app/                         Streamlit application and analysis views
 ├── query-lib/                   EKG construction, Cypher queries, and evaluation utilities
-└── replication-data/            Paper replication inputs
+└── replication-data/            Paper replication inputs and results
     ├── agriculture/
     ├── cleaning/
-    └── order_management/
+    ├── order_management/
+    └── scalability_analysis/
+        ├── event_data/          Logs for scalability analysis
+        ├── results/             Recorded measurements, derived tables, and figures
+        └── scalability_analysis.ipynb  Analysis of the recorded measurements
 ```
 
 
 ## Requirements
+
+### Running the application
 
 - Python 3.10 or newer (development currently uses Python 3.12)
 - Neo4j 5.x
@@ -82,6 +88,16 @@ sudo apt-get install graphviz
 ```
 
 Neo4j must be running before EKG creation or analysis. The application defaults to `neo4j://localhost:7687`. Each imported log is isolated in a dedicated database named `ekg-<log-name>`; this requires Neo4j multi-database support and `CREATE DATABASE` privileges for first-time creation.
+
+### Analyzing scalability experiments
+
+To [rerun the EQ4 analysis](#rerun-the-scalability-analysis-eq4), you only need Python and the notebook dependencies. You can skip Neo4j, Graphviz, and the Streamlit application. From the repository root, create a separate environment and install the packages with the following commands.
+
+```bash
+python3 -m venv .venv-analysis
+source .venv-analysis/bin/activate
+python -m pip install jupyterlab ipykernel numpy pandas matplotlib scipy scikit-learn
+```
 
 ## Run the application
 
@@ -237,7 +253,7 @@ alongside the timing measurements.
 
 ## Use the replication data
 
-[`replication-data`](replication-data) contains the fixed EKG inputs used to reproduce the paper analyses. It covers three scenarios and three task-allocation strategies, for a total of nine execution logs:
+[`replication-data`](replication-data) contains the [scalability measurements](#rerun-the-scalability-analysis) and the fixed EKG inputs for the other analyses. The fixed inputs cover three scenarios and three task-allocation strategies, for a total of nine execution logs:
 
 | Scenario | Event logs | Loader configurations | Shared tables |
 | --- | --- | --- | --- |
@@ -300,6 +316,22 @@ The ZIP contains the following principal CSV files:
 
 Durations and transition times in the evaluation CSVs are expressed in seconds. The `strategy` column corresponds to the EKG `Log` property selected in the UI. To compare strategies or scenarios, export each dedicated database and combine equivalent CSV tables using this column while retaining the scenario and loader configuration as provenance.
 
+
+### Analyze scalability data
+
+The [scalability analysis notebook](replication-data/scalability_analysis/scalability_analysis.ipynb) uses 144 recorded runs covering 48 combinations of robot count, mission count, and mission size, with three repetitions each. You can analyze these measurements without importing logs or [running new experiments](#run-scalability-experiments).
+
+Activate the [notebook environment](#scalability-analysis-from-recorded-measurements) and launch JupyterLab from the repository root with these commands.
+
+```bash
+source .venv-analysis/bin/activate
+cd replication-data/scalability_analysis
+jupyter lab scalability_analysis.ipynb
+```
+
+Choose **Run → Run All Cells**. The notebook reads `results/scalability_data.jsonl`, falling back to `results/scalability_data.csv` if the JSONL file is absent. It checks the repetitions, averages query times by configuration, and compares revealing and diagnosis times with graph size and collaboration occurrence counts.
+
+Running all cells overwrites the derived tables and figures in [results](replication-data/scalability_analysis/results). It refreshes `scalability_data.csv` when reading JSONL, writes `diagnosis_occurrence_regression.csv` and `query_correlation_comparison.csv`, and saves PDF plots in `results/figures/`.
 
 ## Input expectations
 
