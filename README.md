@@ -193,11 +193,11 @@ This starts Neo4j if needed and runs three repetitions per event log. It saves
 `scalability-batch.jsonl`
 in `replication-data/scalability_analysis/results/` on the host,
 mounted as `/results` in the container. The benchmark requires fresh output
-filenames. To run it again and keep the first results, specify a new name:
+filenames. To specify a the number of repetitions and a custom name:
 
 ```bash
 docker compose --env-file .env.test run --rm scalability \
-  --event-dir --repetitions 3 --output /results/scalability-next.jsonl --delete-db
+  --event-dir --repetitions 3 --output /results/scalability_data.jsonl --delete-db
 ```
 
 ### Stop the stack
